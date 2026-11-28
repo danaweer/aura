@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from device_reader import HEALTH_NAMES, read_latest
 from history import HistoryStore
 from maintenance_api import handle_maintenance
+from maintenance_scheduler import PreventiveScheduler
 from auth import AuthError
 from maintenance_tasks_api import handle_tasks
 from user_management_api import handle_user_management
@@ -528,6 +529,8 @@ def main():
         store.close()
         raise
     server.daemon_threads = True
+    scheduler=PreventiveScheduler(store.maintenance)
+    scheduler.start()
     worker = threading.Thread(target=hub.poll, name="modbus-poll", daemon=True)
     worker.start()
     print("\nAURA · ROOM DIGITAL TWIN")
@@ -540,6 +543,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        scheduler.stop()
         hub.stop.set()
         with hub.condition:
             hub.condition.notify_all()

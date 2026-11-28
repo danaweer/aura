@@ -1,4 +1,4 @@
-/* Local corrective reporting/triage only; no viewer state changes or telemetry. */
+/* Maintenance forms only; no scheduler, viewer state changes or telemetry. */
 import { authState, authFetch, can } from "./auth-ui.js";
 import {
   WorkOrderPanel,
@@ -7,6 +7,212 @@ import {
 } from "./maintenance-tasks-ui.js";
 const PROJECT = "atrium-building";
 const $ = (id) => document.getElementById(id);
+class PreventivePanel {
+  constructor(api) {
+    this.api = api;
+    this.form = $("preventivePlanForm");
+    this.generation = 0;
+    this.current = null;
+    $("planNew").onclick = () => {
+      if (!this.busy) this.edit(null);
+    };
+    $("planSelect").onchange = () => {
+      if (!this.busy) this.load($("planSelect").value);
+    };
+    $("planStatusAction").onclick = () => this.saveStatus();
+    this.form.onsubmit = (event) => {
+      event.preventDefault();
+      this.save();
+    };
+  }
+  open() {
+    this.active = true;
+    this.refresh();
+  }
+  close() {
+    this.active = false;
+    this.generation++;
+  }
+  message(text) {
+    $("planMessage").textContent = text;
+  }
+  schedulerStatus(status) {
+    const at = new Date().toLocaleString();
+    $("planSchedulerStatus").textContent = status?.running
+      ? status.last_error
+        ? `Backend scheduler error (checked ${at}): ${status.last_error}. It will retry while the Python server runs.`
+        : `Backend scheduler running (checked ${at}). Evaluates every ${status.interval_seconds}s, up to ${status.batch_size} occurrences per batch. Scheduling runs only while the Python server is running.${status.last_success_at ? ` Last successful tick: ${new Date(status.last_success_at).toLocaleString()}.` : " First evaluation pending."}`
+      : `Backend scheduler ${status?.state || "status unavailable"} (checked ${at}). Scheduling requires a running Python server.`;
+  }
+  async refresh(selected = this.current?.plan_id) {
+    if (this.busy) return;
+    const generation = ++this.generation;
+    this.message("Loading plans…");
+    try {
+      const data = await this.api(`plans?project_id=${PROJECT}`);
+      if (!this.active || generation !== this.generation) return;
+      $("planSelect").replaceChildren(
+        new Option(
+          data.plans.length ? "Select a saved plan…" : "No saved plans",
+          "",
+        ),
+        ...data.plans.map(
+          (plan) =>
+            new Option(
+              `${plan.task_name} · ${plan.status} · ${plan.recurrence}`,
+              plan.plan_id,
+            ),
+        ),
+      );
+      this.schedulerStatus(data.scheduler);
+      const chosen =
+        data.plans.find((plan) => plan.plan_id === selected) || data.plans[0];
+      if (chosen) await this.load(chosen.plan_id);
+      else {
+        this.edit(null);
+        this.message("No saved plans.");
+      }
+    } catch (error) {
+      if (this.active && generation === this.generation) {
+        this.schedulerStatus(null);
+        this.message(error.message);
+      }
+    }
+  }
+  async load(id) {
+    if (!id) {
+      this.edit(null);
+      return;
+    }
+    const generation = ++this.generation;
+    try {
+      const data = await this.api(`plans/${id}?project_id=${PROJECT}`);
+      if (!this.active || generation !== this.generation) return;
+      this.schedulerStatus(data.scheduler);
+      this.edit(data.plan);
+      const history = $("planHistory");
+      history.replaceChildren();
+      for (const event of data.events) {
+        const details = document.createElement("details"),
+          summary = document.createElement("summary"),
+          record = document.createElement("pre");
+        summary.textContent = `${new Date(event.at).toLocaleString()} · ${event.actor} · ${event.action}`;
+        record.textContent = JSON.stringify(
+          { before: event.before, after: event.after },
+          null,
+          2,
+        );
+        record.style.whiteSpace = "pre-wrap";
+        record.style.overflowWrap = "anywhere";
+        details.append(summary, record);
+        history.append(details);
+      }
+      this.message(
+        `Plan ${data.plan.plan_id} loaded · version ${data.plan.version}.`,
+      );
+    } catch (error) {
+      if (this.active && generation === this.generation) {
+        this.schedulerStatus(null);
+        this.message(error.message);
+      }
+    }
+  }
+  edit(plan) {
+    this.current = plan;
+    this.requestKey = null;
+    this.form.reset();
+    $("planSelect").value = plan?.plan_id || "";
+    $("planFormTitle").textContent = plan ? "Edit plan" : "Create plan";
+    $("planSave").textContent = plan ? "Save plan changes" : "Create plan";
+    $("planHistory").replaceChildren();
+    if (plan) {
+      for (const name of [
+        "task_name",
+        "instructions",
+        "recurrence",
+        "schedule_timezone",
+        "interval_source",
+      ])
+        this.form.elements[name].value = plan[name];
+      this.form.elements.checklist.value = plan.checklist.join("\n");
+      const parts = Object.fromEntries(
+        new Intl.DateTimeFormat("en-CA", {
+          timeZone: plan.schedule_timezone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        })
+          .formatToParts(new Date(plan.first_due_at))
+          .map((part) => [part.type, part.value]),
+      );
+      this.form.elements.first_due_local.value = `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+    }
+    $("planDetails").textContent = plan
+      ? `${plan.plan_id} · ${plan.asset_id} · ${plan.status} · ${plan.recurrence}\nFirst due: ${new Date(plan.first_due_at).toLocaleString(undefined, { timeZone: plan.schedule_timezone })} (${plan.schedule_timezone})\nCreated ${new Date(plan.created_at).toLocaleString()} by ${plan.created_by}\nUpdated ${new Date(plan.updated_at).toLocaleString()} by ${plan.updated_by} · version ${plan.version}`
+      : "No plan selected. All fields must be supplied by an authorized user.";
+    $("planDetails").style.whiteSpace = "pre-wrap";
+    $("planDetails").style.overflowWrap = "anywhere";
+    $("planStatusAction").hidden = !plan;
+    $("planStatusAction").textContent =
+      plan?.status === "active" ? "Pause plan" : "Resume plan";
+  }
+  async mutation(path, body, success) {
+    if (this.busy) return;
+    this.busy = true;
+    $("maintenancePreventivePanel")
+      .querySelectorAll("button,select")
+      .forEach((control) => (control.disabled = true));
+    try {
+      const result = await this.api(path, body);
+      this.busy = false;
+      if (!this.active) return;
+      await this.refresh(result.plan.plan_id);
+      this.message(success);
+    } catch (error) {
+      if (this.active)
+        this.message(
+          `${error.message}. Draft retained; refresh before retrying a stale edit.`,
+        );
+    } finally {
+      this.busy = false;
+      $("maintenancePreventivePanel")
+        .querySelectorAll("button,select")
+        .forEach((control) => (control.disabled = false));
+    }
+  }
+  async save() {
+    if (this.busy || !this.form.reportValidity()) return;
+    const data = Object.fromEntries(new FormData(this.form));
+    data.checklist = data.checklist
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    data.project_id = PROJECT;
+    if (this.current) data.expected_version = this.current.version;
+    else {
+      this.requestKey ||= crypto.randomUUID();
+      data.request_key = this.requestKey;
+      data.asset_id = "AHU-L1-01";
+    }
+    await this.mutation(
+      this.current ? `plans/${this.current.plan_id}` : "plans",
+      data,
+      "Plan saved.",
+    );
+  }
+  async saveStatus() {
+    if (!this.current || this.busy) return;
+    const action = this.current.status === "active" ? "pause" : "resume";
+    await this.mutation(
+      `plans/${this.current.plan_id}/actions`,
+      { project_id: PROJECT, expected_version: this.current.version, action },
+      `Plan ${action === "pause" ? "paused" : "resumed"}.`,
+    );
+  }
+}
 export class MaintenancePanel {
   constructor() {
     this.root = $("maintenancePanel");
@@ -30,10 +236,14 @@ export class MaintenancePanel {
           (option) => option.value === order.work_order_id,
         );
         if (option)
-          option.textContent = `${order.work_order_id.slice(0, 8)} · ${order.asset_id} · ${taskStatus(order)} · ${order.priority} · ${order.title}`;
+          option.textContent = `${order.work_order_id.slice(0, 8)} · ${order.asset_id} · ${order.action_type === "preventive" ? "Preventive" : "Corrective"} · ${taskStatus(order)} · ${order.priority} · ${order.title}`;
       },
     );
     this.tasks = new MyTasksView(this.taskPanel);
+    this.plans = new PreventivePanel((path, body) => this.api(path, body));
+    this.canManagePlans =
+      can("triage_reports") && authState.user.projects.includes(PROJECT);
+    $("preventiveTab").hidden = !this.canManagePlans;
     $("myTasksTab").hidden = authState.user.role !== "technician";
     $("maintenanceReportAction").onclick = () => {
       this.setTab("reports");
@@ -53,9 +263,11 @@ export class MaintenancePanel {
       this.renderOrder();
     };
     $("maintenanceRefresh").onclick = () =>
-      this.root.dataset.section === "my-tasks"
-        ? this.tasks.refresh()
-        : this.refresh();
+      this.root.dataset.section === "preventive"
+        ? this.plans.refresh()
+        : this.root.dataset.section === "my-tasks"
+          ? this.tasks.refresh()
+          : this.refresh();
     this.draftKey = `aura-maintenance-report-draft:${authState.user.user_id}`;
     $("maintenanceCurrentIdentity").textContent =
       `${authState.user.name} · ${authState.user.role}`;
@@ -128,8 +340,13 @@ export class MaintenancePanel {
       this.generation++;
       this.tasks.close();
       this.taskPanel.close();
+      this.plans.close();
     }
-    if (active && this.root.dataset.section !== "my-tasks") this.refresh();
+    if (
+      active &&
+      !["my-tasks", "preventive"].includes(this.root.dataset.section)
+    )
+      this.refresh();
   }
   setContext(part) {
     this.context = part;
@@ -166,20 +383,25 @@ export class MaintenancePanel {
   }
   setTab(tab) {
     const future = {
-      preventive: "Preventive maintenance",
       predictive: "Predictive maintenance",
       "asset-history": "Asset maintenance history",
     };
+    if (tab === "preventive" && !this.canManagePlans) tab = "reports";
     if (tab === "my-tasks" && authState.user.role !== "technician")
       tab = "reports";
     if (
-      !["reports", "work-orders", "my-tasks", ...Object.keys(future)].includes(
-        tab,
-      )
+      ![
+        "reports",
+        "work-orders",
+        "my-tasks",
+        "preventive",
+        ...Object.keys(future),
+      ].includes(tab)
     )
       tab = "reports";
     this.tasks.close();
     this.taskPanel.close();
+    this.plans.close();
     this.root.dataset.section = tab;
     for (const button of this.root.querySelectorAll("[data-maintenance-tab]"))
       button.setAttribute(
@@ -195,7 +417,12 @@ export class MaintenancePanel {
         : tab === "work-orders"
           ? "Refresh work orders"
           : "Refresh reports";
-    $("maintenanceOverview").hidden = tab === "my-tasks";
+    $("maintenanceOverview").hidden = ["my-tasks", "preventive"].includes(tab);
+    $("maintenancePreventivePanel").hidden = tab !== "preventive";
+    if (tab === "preventive") {
+      $("maintenanceRefresh").textContent = "Refresh plans";
+      this.plans.open();
+    }
     $("maintenanceFuturePanel").hidden = !future[tab];
     $("maintenanceFutureTitle").textContent = future[tab] || "";
     if (tab === "my-tasks") this.tasks.refresh();
@@ -218,7 +445,7 @@ export class MaintenancePanel {
       ...orders.map(
         (w) =>
           new Option(
-            `${w.work_order_id.slice(0, 8)} · ${w.asset_id} · ${w.state} · ${w.priority} · ${w.title}`,
+            `${w.work_order_id.slice(0, 8)} · ${w.asset_id} · ${w.action_type === "preventive" ? "Preventive" : "Corrective"} · ${w.state} · ${w.priority} · ${w.title}`,
             w.work_order_id,
           ),
       ),

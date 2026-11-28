@@ -29,7 +29,7 @@ export class WorkOrderPanel {
     this.root = document.createElement("section");
     this.root.className = "task-detail maintenance-card";
     this.root.innerHTML = `<h3 class="task-title">Task details</h3><p class="task-meta"></p>
-      <p class="task-status"></p><p class="task-description"></p><p class="task-asset-state"></p>
+      <p class="task-plan" hidden></p><p class="task-status"></p><p class="task-description"></p><p class="task-asset-state"></p>
       <div class="task-toolbar"><button type="button" data-command="locate">Locate in 3D</button><button type="button" data-command="refresh">Reload task</button></div>
       <p class="task-message" role="status" aria-live="polite"></p>
       <form class="task-assignment" hidden><h3>Assign technician</h3><label>Technician<select name="assignee_id" required></select></label><label>Due date (optional, local time)<input name="due_at" type="datetime-local" /></label><label>Assignment / deadline reason<textarea name="note" required maxlength="10000"></textarea></label><button type="submit">Assign work order</button></form>
@@ -134,11 +134,17 @@ export class WorkOrderPanel {
       const w = this.order;
       this.q(".task-title").textContent = w.title;
       this.q(".task-meta").textContent =
-        `${w.work_order_id} · ${w.asset_id} · ${data.asset.name} · Floor ${data.asset.floor}, room ${data.asset.room_id} · ${w.priority} priority`;
+        `${w.action_type === "preventive" ? "Preventive" : "Corrective"} · ${w.work_order_id} · ${w.asset_id} · ${data.asset.name} · Floor ${data.asset.floor}, room ${data.asset.room_id} · ${w.priority} priority`;
       this.q(".task-status").textContent =
         `${taskStatus(w)} · Assigned ${stamp(w.assigned_at)} · Due ${w.due_at ? stamp(w.due_at) : "Not set"}${w.acknowledged_at ? ` · Acknowledged ${stamp(w.acknowledged_at)}` : ""}${w.closed_at ? ` · Closed ${stamp(w.closed_at)}` : ""}`;
       this.root.dataset.state = w.state;
       this.q(".task-description").textContent = w.description;
+      this.q(".task-plan").hidden = w.action_type !== "preventive";
+      if (w.action_type === "preventive") {
+        const snapshot = JSON.parse(w.plan_snapshot_json);
+        this.q(".task-plan").textContent =
+          `Preventive · Plan ${w.plan_id} · version ${w.plan_version} · Occurrence ${w.occurrence_id}\nOriginal scheduled due: ${stamp(w.original_due_at)}\nInterval reference: ${snapshot.interval_source}\nInspection checklist:\n${snapshot.checklist.map((item, index) => `${index + 1}. ${item}`).join("\n")}`;
+      }
       this.q(".task-asset-state").textContent =
         `Asset: ${data.asset.design_state} · ${data.asset.commissioning_state === "not_connected" ? "Not connected — integration planned" : data.asset.commissioning_state}`;
       this.q(".task-message").textContent = "";
@@ -353,7 +359,7 @@ export class MyTasksView {
         "aria-pressed",
         String(order.work_order_id === this.selected),
       );
-      button.textContent = `${order.title}\n${order.asset_id} · ${order.equipment_name}\nFloor ${order.floor} · ${order.room_id} · ${order.priority}\n${taskStatus(order)}\nAssigned ${stamp(order.assigned_at)} · Due ${order.due_at ? stamp(order.due_at) : "Not set"}`;
+      button.textContent = `${order.action_type === "preventive" ? "Preventive" : "Corrective"} · ${order.title}\n${order.asset_id} · ${order.equipment_name}\nFloor ${order.floor} · ${order.room_id} · ${order.priority}\n${taskStatus(order)}\nAssigned ${stamp(order.assigned_at)} · Due ${order.due_at ? stamp(order.due_at) : "Not set"}`;
       button.onclick = () => this.select(order);
       list.append(button);
     }

@@ -846,9 +846,10 @@
                 <button
                   type="button"
                   data-maintenance-tab="preventive"
+                  id="preventiveTab"
                   aria-pressed="false"
                 >
-                  Preventive · Planned
+                  Preventive
                 </button>
                 <button
                   type="button"
@@ -1054,6 +1055,106 @@
                 <div class="my-tasks-layout">
                   <div id="myTasksList" aria-label="Assigned tasks"></div>
                   <div id="myTaskDetail"></div>
+                </div>
+              </section>
+              <section
+                id="maintenancePreventivePanel"
+                hidden
+                aria-label="Preventive plan setup"
+              >
+                <h3>Preventive plans · AHU-L1-01</h3>
+                <p
+                  id="planSchedulerStatus"
+                  class="maintenance-caption"
+                  role="status"
+                >
+                  Checking backend scheduler status. Automatic issuance requires
+                  the Python server to be running.
+                </p>
+                <p id="planMessage" role="status" aria-live="polite"></p>
+                <div class="maintenance-report-layout">
+                  <section class="maintenance-card">
+                    <header class="maintenance-card-heading">
+                      <h3 id="planFormTitle">Create plan</h3>
+                      <button id="planNew" type="button">New plan</button>
+                    </header>
+                    <p>Asset: AHU-L1-01 · registered Atrium pilot</p>
+                    <form id="preventivePlanForm">
+                      <label
+                        >Task name<input
+                          name="task_name"
+                          required
+                          maxlength="500"
+                      /></label>
+                      <label
+                        >Instructions<textarea
+                          name="instructions"
+                          required
+                          maxlength="10000"
+                        ></textarea>
+                      </label>
+                      <label
+                        >Inspection checklist (one item per line)<textarea
+                          name="checklist"
+                          required
+                          maxlength="60000"
+                        ></textarea>
+                      </label>
+                      <div class="maintenance-field-row">
+                        <label
+                          >Recurrence<select name="recurrence" required>
+                            <option value="">Select recurrence…</option>
+                            <option value="daily">Daily</option>
+                            <option value="weekly">Weekly</option>
+                            <option value="monthly">Monthly</option>
+                          </select></label
+                        ><label
+                          >Schedule timezone<input
+                            name="schedule_timezone"
+                            required
+                            value="Africa/Tripoli"
+                            maxlength="128"
+                        /></label>
+                      </div>
+                      <label
+                        >First due date/time in the schedule timezone<input
+                          name="first_due_local"
+                          type="datetime-local"
+                          required
+                      /></label>
+                      <label
+                        >Interval source / reference<textarea
+                          name="interval_source"
+                          required
+                          maxlength="2000"
+                          placeholder="Reference your equipment manual or identify a user-configured demonstration schedule."
+                        ></textarea>
+                      </label>
+                      <button
+                        id="planSave"
+                        class="maintenance-primary"
+                        type="submit"
+                      >
+                        Create plan
+                      </button>
+                    </form>
+                  </section>
+                  <section class="maintenance-card">
+                    <h3>Saved plans</h3>
+                    <label
+                      >Plan<select id="planSelect">
+                        <option value="">No plans loaded</option>
+                      </select></label
+                    >
+                    <p id="planDetails"></p>
+                    <button id="planStatusAction" type="button" hidden>
+                      Pause plan
+                    </button>
+                    <details>
+                      <summary>Plan change history</summary>
+                      <div id="planHistory"></div>
+                    </details>
+                  </section>
                 </div>
               </section>
               <section

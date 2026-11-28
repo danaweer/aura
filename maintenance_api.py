@@ -2,12 +2,51 @@
 import hashlib
 import json
 import sqlite3
+import re
 from urllib.parse import parse_qs, urlsplit
 
 from maintenance import ConflictError
 from maintenance_reports import EMERGENCY_INSTRUCTION, PILOT
 from auth import AuthError
-from auth_http import require_project, require_permission
+from auth_http import require_project, require_permission, cookie_token, json_body
+from maintenance_plans import PLAN_FIELDS
+
+
+def handle_plans(handler, store, route, user):
+    require_permission(user,"triage_reports")
+    actor=user["user_id"];token=cookie_token(handler)
+    base="/api/maintenance/plans"
+    if handler.command=="GET":
+        query=parse_qs(route.query)
+        if set(query)!={"project_id"} or len(query["project_id"])!=1: raise ValueError("Exactly one project_id is required")
+        project=query["project_id"][0]
+        if route.path==base: result={"plans":store.plans.list(actor,project,token)}
+        elif re.fullmatch(base+r"/[a-f0-9-]{36}",route.path): result=store.plans.detail(actor,project,route.path[len(base)+1:],token)
+        else: raise LookupError("Plan endpoint not found")
+    elif handler.command=="POST":
+        body=json_body(handler)
+        if "project_id" not in body: raise ValueError("Project is required")
+        project=body.pop("project_id")
+        date_fields={"first_due_at","first_due_local"}
+        if route.path==base:
+            if not {"asset_id","request_key"}<=set(body): raise ValueError("Asset and submission key are required")
+            asset=body.pop("asset_id");key=body.pop("request_key")
+            result={"plan":store.plans.create(actor,project,asset,key,body,token)}
+        elif match:=re.fullmatch(base+r"/([a-f0-9-]{36})(/actions)?",route.path):
+            if "expected_version" not in body: raise ValueError("Current plan version is required")
+            version=body.pop("expected_version")
+            if match[2]:
+                if set(body)!={"action"}: raise ValueError("Only a plan status action is permitted")
+                result={"plan":store.plans.update(actor,project,match[1],version,action=body["action"],token=token)}
+            else:
+                if set(body)-PLAN_FIELDS-date_fields: raise ValueError("Invalid plan edit fields")
+                result={"plan":store.plans.update(actor,project,match[1],version,data=body,token=token)}
+        else: raise LookupError("Plan endpoint not found")
+    else: raise LookupError("Plan endpoint not found")
+    scheduler=getattr(store,"scheduler",None)
+    result["scheduler"]=scheduler.status() if scheduler else {"running":False,"state":"not_started","interval_seconds":None,"last_success_at":None,"last_error":None}
+    handler.json_response(200,result)
+    return True
 
 
 def visible_records(store, project, user, report_id=None):
@@ -42,6 +81,8 @@ def handle_maintenance(handler, store):
         return False
     try:
         user = handler.auth_user
+        if route.path=="/api/maintenance/plans" or route.path.startswith("/api/maintenance/plans/"):
+            return handle_plans(handler,store,route,user)
         if handler.command == "GET":
             query = parse_qs(route.query)
             if set(query) != {"project_id"} or len(query["project_id"]) != 1:

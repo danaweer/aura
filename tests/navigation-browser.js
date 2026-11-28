@@ -34,7 +34,12 @@ export async function checkNavigation(page, root) {
   await expect(page.locator('#problemReportForm [name="room_id"]')).toHaveValue(
     "L1-M01",
   );
-  for (const tab of ["preventive", "predictive", "asset-history"]) {
+  await page.locator('[data-maintenance-tab="preventive"]').click();
+  await expect(page.locator("#maintenancePreventivePanel")).toBeVisible();
+  await expect(page.locator("#maintenancePreventivePanel")).toContainText(
+    "Backend scheduler",
+  );
+  for (const tab of ["predictive", "asset-history"]) {
     await page.locator(`[data-maintenance-tab="${tab}"]`).click();
     await expect(page.locator("#maintenanceFuturePanel")).toContainText(
       "Not implemented",

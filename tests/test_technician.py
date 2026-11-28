@@ -271,7 +271,14 @@ class TechnicianTests(unittest.TestCase):
                 old.connection.execute("DROP INDEX maintenance_work_orders_assignee")
                 for column in ("assigned_at","findings","cause_status","diagnosis","repair_action","materials_used","work_duration_minutes","post_work_checks","post_work_result"):
                     old.connection.execute(f"ALTER TABLE maintenance_work_orders DROP COLUMN {column}")
-                old.connection.execute("DELETE FROM maintenance_schema_migrations WHERE version=3")
+                old.connection.execute("DROP TABLE maintenance_occurrences")
+                old.connection.execute("DROP TABLE maintenance_schedule_revisions")
+                old.connection.execute("DROP INDEX maintenance_job_occurrence")
+                for column in ("plan_id","occurrence_id","plan_version","plan_snapshot_json"):
+                    old.connection.execute(f"ALTER TABLE maintenance_work_orders DROP COLUMN {column}")
+                old.connection.execute("DROP TABLE maintenance_plan_events")
+                old.connection.execute("DROP TABLE maintenance_plans")
+                old.connection.execute("DELETE FROM maintenance_schema_migrations WHERE version>=3")
             legacy=old.maintenance.get_work_order(PROJECT,order["work_order_id"])
             old.close()
             migrated=HistoryStore(path)

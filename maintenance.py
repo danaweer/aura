@@ -114,6 +114,50 @@ MIGRATIONS += ((3, (
     "CREATE INDEX maintenance_work_orders_assignee ON maintenance_work_orders(assignee_id,project_id,assigned_at)",
 )),)
 
+MIGRATIONS += ((4, (
+    """CREATE TABLE maintenance_plans (
+        project_id TEXT NOT NULL, plan_id TEXT NOT NULL, asset_id TEXT NOT NULL,
+        task_name TEXT NOT NULL, instructions TEXT NOT NULL, checklist_json TEXT NOT NULL,
+        recurrence TEXT NOT NULL CHECK(recurrence IN ('daily','weekly','monthly')),
+        first_due_at TEXT NOT NULL, schedule_timezone TEXT NOT NULL, interval_source TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('active','paused')),
+        created_by TEXT NOT NULL, updated_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1 CHECK(version>0), request_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+        PRIMARY KEY(project_id,plan_id), UNIQUE(project_id,created_by,request_key),
+        FOREIGN KEY(project_id,asset_id) REFERENCES maintenance_assets(project_id,asset_id))""",
+    """CREATE TABLE maintenance_plan_events (
+        project_id TEXT NOT NULL, event_id TEXT NOT NULL, plan_id TEXT NOT NULL,
+        actor TEXT NOT NULL, at TEXT NOT NULL, action TEXT NOT NULL,
+        before_json TEXT, after_json TEXT NOT NULL,
+        PRIMARY KEY(project_id,event_id),
+        FOREIGN KEY(project_id,plan_id) REFERENCES maintenance_plans(project_id,plan_id))""",
+    "CREATE INDEX maintenance_plan_events_plan ON maintenance_plan_events(project_id,plan_id,at,event_id)",
+)),)
+
+MIGRATIONS += ((5, (
+    "ALTER TABLE maintenance_work_orders ADD COLUMN plan_id TEXT",
+    "ALTER TABLE maintenance_work_orders ADD COLUMN occurrence_id TEXT",
+    "ALTER TABLE maintenance_work_orders ADD COLUMN plan_version INTEGER",
+    "ALTER TABLE maintenance_work_orders ADD COLUMN plan_snapshot_json TEXT",
+    "CREATE UNIQUE INDEX maintenance_job_occurrence ON maintenance_work_orders(project_id,occurrence_id) WHERE occurrence_id IS NOT NULL",
+    """CREATE TABLE maintenance_schedule_revisions (
+        project_id TEXT NOT NULL, plan_id TEXT NOT NULL, revision INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL, starts_after TEXT, ends_at TEXT,
+        next_index INTEGER NOT NULL CHECK(next_index>=0), next_due_at TEXT NOT NULL,
+        exhausted INTEGER NOT NULL DEFAULT 0 CHECK(exhausted IN (0,1)),
+        PRIMARY KEY(project_id,plan_id,revision),
+        FOREIGN KEY(project_id,plan_id) REFERENCES maintenance_plans(project_id,plan_id))""",
+    """CREATE TABLE maintenance_occurrences (
+        project_id TEXT NOT NULL, occurrence_id TEXT NOT NULL, plan_id TEXT NOT NULL,
+        revision INTEGER NOT NULL, occurrence_index INTEGER NOT NULL, scheduled_due_at TEXT NOT NULL,
+        work_order_id TEXT NOT NULL, issued_at TEXT NOT NULL,
+        PRIMARY KEY(project_id,occurrence_id), UNIQUE(project_id,plan_id,revision,occurrence_index),
+        UNIQUE(project_id,work_order_id),
+        FOREIGN KEY(project_id,plan_id,revision) REFERENCES maintenance_schedule_revisions(project_id,plan_id,revision),
+        FOREIGN KEY(project_id,work_order_id) REFERENCES maintenance_work_orders(project_id,work_order_id))""",
+    "CREATE INDEX maintenance_schedule_due ON maintenance_schedule_revisions(exhausted,next_due_at)",
+)),)
+
 class AssetNotFoundError(LookupError):
     """The referenced asset is not registered in this project (mapping error)."""
 
@@ -199,6 +243,8 @@ class MaintenanceStore:
         self.reports = ReportStore(self)
         from maintenance_workflow import WorkOrderWorkflow
         self.workflow = WorkOrderWorkflow(self)
+        from maintenance_plans import PlanStore
+        self.plans = PlanStore(self)
 
     @contextmanager
     def _write(self):
@@ -278,14 +324,19 @@ class MaintenanceStore:
                                            request_key,fingerprint if request_key is not None else None)
 
     def _insert_work_order(self, project_id, asset_id, title, description, priority, actor,
-                           request_key, request_hash, *, origin="manual", state="New"):
+                           request_key, request_hash, *, origin="manual", state="New", preventive=None, at=None):
         # Caller owns the write transaction and validates every reference.
-        order_id, at = str(uuid.uuid4()), _now()
+        order_id, at = str(uuid.uuid4()), at or _now()
         self.connection.execute(
             """INSERT INTO maintenance_work_orders
             (project_id,work_order_id,asset_id,title,description,priority,created_at,updated_at,
              created_by,request_key,request_hash,origin,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (project_id,order_id,asset_id,title,description,priority,at,at,actor,request_key,request_hash,origin,state))
+        if preventive:
+            self.connection.execute("""UPDATE maintenance_work_orders SET action_type='preventive',
+                plan_id=?,occurrence_id=?,plan_version=?,plan_snapshot_json=?,original_due_at=?,due_at=?
+                WHERE project_id=? AND work_order_id=?""",(preventive["plan_id"],preventive["occurrence_id"],
+                preventive["snapshot"]["version"],json.dumps(preventive["snapshot"]),preventive["due_at"],preventive["due_at"],project_id,order_id))
         order = self._get_order(project_id,order_id)
         self._audit(project_id,order_id,actor,"created",None,order,at)
         return order
